@@ -511,6 +511,81 @@ app.post('/api/progress', async (request, response) => {
   return response.json({ ok: true });
 });
 
+
+app.post('/api/topics/feedback', async (request, response) => {
+  const provider = resolveAiProvider();
+  if (!provider) {
+    return response.status(503).json({
+      error: 'Configure GEMINI_API_KEY (ou GROQ_API_KEY) no .env para avaliar sua explicação.'
+    });
+  }
+
+  const { title, category, keyPoints = [], explanation = '' } = request.body || {};
+  const text = String(explanation || '').trim();
+  if (text.length < 10) {
+    return response.status(400).json({ error: 'Fale ou escreva um pouco mais sobre o que aprendeu antes de avaliar.' });
+  }
+
+  const systemPrompt =
+    'Você é um tutor gentil e direto usando a Técnica Feynman. Avalie a explicação do estudante em português brasileiro. Responda SOMENTE um JSON válido com este formato: {"strengths":"o que o estudante acertou bem (1 frase)","gap":"o que faltou ou pode ficar mais claro (1 frase)","follow_up":"1 pergunta curta para aprofundar o raciocínio"}.';
+  const userPrompt = `Tema: ${title} (${category}).\nPontos-chave esperados: ${(Array.isArray(keyPoints) ? keyPoints : []).join(' | ')}\nExplicação do estudante: ${text}`;
+
+  try {
+    let feedbackText = '';
+    if (provider === 'gemini') {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        geminiModel
+      )}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          generationConfig: {
+            temperature: 0.5,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'OBJECT',
+              required: ['strengths', 'gap', 'follow_up'],
+              properties: {
+                strengths: { type: 'STRING' },
+                gap: { type: 'STRING' },
+                follow_up: { type: 'STRING' }
+              }
+            }
+          }
+        })
+      });
+      if (!res.ok) throw new Error(`Gemini recusou a avaliação (HTTP ${res.status}).`);
+      const data = await res.json();
+      feedbackText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    } else {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${groqApiKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: groqModel,
+          temperature: 0.5,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt }
+          ]
+        })
+      });
+      if (!res.ok) throw new Error(`Groq recusou a avaliação (HTTP ${res.status}).`);
+      const data = await res.json();
+      feedbackText = data.choices?.[0]?.message?.content || '';
+    }
+
+    const parsed = JSON.parse(feedbackText);
+    return response.json(parsed);
+  } catch (error) {
+    console.error('Falha ao avaliar explicação:', error.message);
+    return response.status(502).json({ error: error.message || 'Não foi possível avaliar sua explicação agora.' });
+  }
+});
 app.listen(port, '127.0.0.1', () => {
   const provider = resolveAiProvider();
   console.log(
