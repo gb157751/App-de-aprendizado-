@@ -278,3 +278,37 @@ button { color: inherit; }
   .suggest-controls { grid-template-columns: 1fr; }
   .hero-actions { width: 100%; justify-content: flex-end; }
 }
+
+/* Método de estudo Pomodoro e transcrição por voz */
+.study-method-panel { margin-top: 22px; padding: 18px 20px; border: 1px solid #dfe5dc; border-radius: 7px; background: var(--white); }
+.pomodoro-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+.pomodoro-info { display: flex; align-items: center; gap: 16px; }
+.timer-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: #e7eee6; color: var(--green); font-size: 10px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; }
+.timer-badge.is-break { background: #f6e8df; color: #9d5c46; }
+.timer-clock { font-family: var(--serif); font-size: 34px; line-height: 1; color: var(--ink); font-variant-numeric: tabular-nums; }
+.pomodoro-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.preset-btn { padding: 6px 10px; border: 1px solid #dfe5dc; border-radius: 4px; background: transparent; color: #68736b; cursor: pointer; font-size: 11px; font-weight: 600; }
+.preset-btn.is-selected { border-color: var(--green); background: var(--green); color: white; }
+.timer-btn { min-height: 34px; padding: 0 13px; border: 0; border-radius: 4px; background: var(--green); color: white; cursor: pointer; font-size: 11px; font-weight: 700; }
+.timer-btn:hover { background: var(--green-dark); }
+.timer-btn-secondary { min-height: 34px; padding: 0 11px; border: 1px solid #dfe5dc; border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer; font-size: 11px; font-weight: 600; }
+.study-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 15px; padding-top: 14px; border-top: 1px solid #edf0eb; }
+.study-step { font-size: 11px; color: #5f6b63; line-height: 1.5; }
+.study-step strong { display: block; color: var(--ink); font-size: 11px; margin-bottom: 2px; }
+
+.notes-header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.notes-header h2 { margin: 5px 0 0; }
+.voice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mic-button { display: inline-flex; min-height: 36px; align-items: center; gap: 7px; padding: 0 13px; border: 1px solid #d5ddd2; border-radius: 4px; background: var(--white); color: var(--green-dark); cursor: pointer; font-size: 11px; font-weight: 700; transition: background .18s, border-color .18s; }
+.mic-button:hover { border-color: var(--green); background: #f3f7f1; }
+.mic-button.is-recording { border-color: #d9534f; background: #fdf0ef; color: #a93226; animation: mic-pulse 1.4s infinite; }
+.mic-button svg { width: 14px; height: 14px; }
+@keyframes mic-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(217, 83, 79, 0.25); } 50% { box-shadow: 0 0 0 5px rgba(217, 83, 79, 0); } }
+.interim-transcript { margin-top: 6px; color: #68736b; font-size: 11px; font-style: italic; min-height: 16px; }
+.ai-feedback-box { margin-top: 14px; padding: 15px 17px; border-radius: 6px; border: 1px solid #d3e1cd; background: #f2f7ef; font-size: 12px; line-height: 1.6; color: var(--ink); display: grid; gap: 6px; }
+.ai-feedback-box strong { color: var(--green-dark); }
+
+@media (max-width: 720px) {
+  .study-steps { grid-template-columns: 1fr; gap: 8px; }
+  .timer-clock { font-size: 28px; }
+}
