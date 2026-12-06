@@ -147,9 +147,28 @@ let selectedTopicId = topics[0].id;
 let selectedSuggestArea = 'Aleatória';
 let customSuggestInput = '';
 let isGenerating = false;
+let isEvaluating = false;
 let aiStatus = { aiConfigured: false, aiProvider: null, aiModel: null };
+let feedbackByTopic = {};
 let toastTimer;
 let syncTimer;
+
+// Estado do Pomodoro (persiste entre trocas de aba)
+const pomodoro = {
+  focusMinutes: 25,
+  breakMinutes: 5,
+  phase: 'focus',
+  secondsLeft: 25 * 60,
+  running: false,
+  intervalId: null
+};
+
+// Estado de transcrição por voz (Web Speech API)
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognition = null;
+let isRecording = false;
+let recordingNotesKey = null;
+let interimSpeechText = '';
 
 function loadState() {
   try {
@@ -232,6 +251,12 @@ function formatShortDate(key) {
   return new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short' }).format(new Date(year, month - 1, day));
 }
 
+function formatClock(totalSeconds) {
+  const mins = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
+  const secs = String(totalSeconds % 60).padStart(2, '0');
+  return `${mins}:${secs}`;
+}
+
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 }
@@ -241,9 +266,201 @@ function icon(name) {
     arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
     search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
     check: '<path d="m5 12 4 4L19 6"/>',
-    spark: '<path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/>'
+    spark: '<path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/>',
+    mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5M8 22h8"/>'
   };
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
+}
+
+function playBell() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+    gain.gain.setValueAtTime(0.12, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.9);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.9);
+  } catch {
+    // Ignora caso áudio esteja bloqueado
+  }
+}
+
+function updatePomodoroDom() {
+  const clockEl = document.querySelector('#pomodoro-clock');
+  const badgeEl = document.querySelector('#pomodoro-phase');
+  const toggleBtn = document.querySelector('[data-action="timer-toggle"]');
+  if (clockEl) clockEl.textContent = formatClock(pomodoro.secondsLeft);
+  if (badgeEl) {
+    badgeEl.textContent = pomodoro.phase === 'focus' ? 'Foco ativo' : 'Pausa curta';
+    badgeEl.classList.toggle('is-break', pomodoro.phase === 'break');
+  }
+  if (toggleBtn) toggleBtn.textContent = pomodoro.running ? 'Pausar' : 'Iniciar';
+}
+
+function togglePomodoro() {
+  if (pomodoro.running) {
+    clearInterval(pomodoro.intervalId);
+    pomodoro.running = false;
+    updatePomodoroDom();
+    return;
+  }
+
+  pomodoro.running = true;
+  updatePomodoroDom();
+  pomodoro.intervalId = setInterval(() => {
+    if (pomodoro.secondsLeft > 0) {
+      pomodoro.secondsLeft -= 1;
+      updatePomodoroDom();
+      return;
+    }
+
+    clearInterval(pomodoro.intervalId);
+    pomodoro.running = false;
+    playBell();
+
+    if (pomodoro.phase === 'focus') {
+      pomodoro.phase = 'break';
+      pomodoro.secondsLeft = pomodoro.breakMinutes * 60;
+      showToast('Ciclo de foco concluído! Agora explique o que aprendeu ou faça uma pausa de 5 min.');
+    } else {
+      pomodoro.phase = 'focus';
+      pomodoro.secondsLeft = pomodoro.focusMinutes * 60;
+      showToast('Pausa concluída! Pronto para o próximo ciclo.');
+    }
+    updatePomodoroDom();
+  }, 1000);
+}
+
+function setPomodoroPreset(minutes) {
+  clearInterval(pomodoro.intervalId);
+  pomodoro.running = false;
+  pomodoro.focusMinutes = minutes;
+  pomodoro.breakMinutes = minutes >= 45 ? 10 : 5;
+  pomodoro.phase = 'focus';
+  pomodoro.secondsLeft = minutes * 60;
+  render();
+}
+
+function resetPomodoro() {
+  clearInterval(pomodoro.intervalId);
+  pomodoro.running = false;
+  pomodoro.secondsLeft = (pomodoro.phase === 'focus' ? pomodoro.focusMinutes : pomodoro.breakMinutes) * 60;
+  updatePomodoroDom();
+}
+
+function toggleVoiceRecording(notesKey) {
+  if (!SpeechRecognition) {
+    showToast('Seu navegador não suporta transcrição por voz. Use Chrome ou Edge para gravar.');
+    return;
+  }
+
+  if (isRecording && recognition) {
+    recognition.stop();
+    return;
+  }
+
+  recordingNotesKey = notesKey;
+  interimSpeechText = '';
+  recognition = new SpeechRecognition();
+  recognition.lang = 'pt-BR';
+  recognition.continuous = true;
+  recognition.interimResults = true;
+
+  recognition.onstart = () => {
+    isRecording = true;
+    render();
+    showToast('Microfone ligado. Fale com suas palavras o que você aprendeu!');
+  };
+
+  recognition.onresult = (event) => {
+    let finalChunk = '';
+    let interimChunk = '';
+
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const transcript = event.results[i][0].transcript;
+      if (event.results[i].isFinal) {
+        finalChunk += transcript + ' ';
+      } else {
+        interimChunk += transcript;
+      }
+    }
+
+    if (finalChunk.trim()) {
+      const currentText = state.notes[recordingNotesKey] || '';
+      const separator = currentText && !currentText.endsWith(' ') && !currentText.endsWith('\n') ? ' ' : '';
+      state.notes[recordingNotesKey] = (currentText + separator + finalChunk.trim()).trimStart();
+      saveState();
+
+      const textarea = document.querySelector('#topic-notes, #library-topic-notes');
+      if (textarea) textarea.value = state.notes[recordingNotesKey];
+    }
+
+    interimSpeechText = interimChunk;
+    const interimEl = document.querySelector('#interim-transcript');
+    if (interimEl) {
+      interimEl.textContent = interimChunk ? `Ouvindo: "${interimChunk}"` : '';
+    }
+  };
+
+  recognition.onerror = (event) => {
+    const msg =
+      event.error === 'not-allowed'
+        ? 'Permissão do microfone negada no navegador.'
+        : 'Não foi possível capturar o áudio. Tente novamente.';
+    showToast(msg);
+  };
+
+  recognition.onend = () => {
+    isRecording = false;
+    interimSpeechText = '';
+    render();
+  };
+
+  recognition.start();
+}
+
+async function evaluateExplanation(topic, notesKey) {
+  if (isEvaluating) return;
+  const explanation = (state.notes[notesKey] || '').trim();
+  if (explanation.length < 10) {
+    showToast('Fale ou escreva pelo menos uma frase sobre o que você aprendeu antes de avaliar.');
+    return;
+  }
+  if (!aiStatus.aiConfigured) {
+    showToast('Configure GEMINI_API_KEY (ou GROQ_API_KEY) no .env para receber feedback da IA.');
+    return;
+  }
+
+  isEvaluating = true;
+  render();
+
+  try {
+    const res = await fetch('/api/topics/feedback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: topic.title,
+        category: topic.category,
+        keyPoints: topic.points,
+        explanation
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao avaliar explicação.');
+    feedbackByTopic[notesKey] = data;
+  } catch (error) {
+    showToast(error.message || 'Não foi possível avaliar agora.');
+  } finally {
+    isEvaluating = false;
+    render();
+  }
 }
 
 function normalizeTopic(data) {
@@ -432,6 +649,74 @@ function weekBars() {
   }).join('');
 }
 
+function pomodoroHtml() {
+  return `
+    <section class="study-method-panel" aria-label="Método de estudo Pomodoro">
+      <div class="pomodoro-top">
+        <div class="pomodoro-info">
+          <div>
+            <span id="pomodoro-phase" class="timer-badge${pomodoro.phase === 'break' ? ' is-break' : ''}">
+              ${pomodoro.phase === 'focus' ? 'Foco ativo' : 'Pausa curta'}
+            </span>
+            <div id="pomodoro-clock" class="timer-clock">${formatClock(pomodoro.secondsLeft)}</div>
+          </div>
+          <div class="pomodoro-controls">
+            ${[15, 25, 50]
+              .map(
+                (min) =>
+                  `<button class="preset-btn${pomodoro.focusMinutes === min ? ' is-selected' : ''}" data-pomodoro-preset="${min}">${min} min</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+        <div class="pomodoro-controls">
+          <button class="timer-btn" data-action="timer-toggle">${pomodoro.running ? 'Pausar' : 'Iniciar'}</button>
+          <button class="timer-btn-secondary" data-action="timer-reset">Reiniciar</button>
+        </div>
+      </div>
+      <div class="study-steps">
+        <div class="study-step"><strong>1. Leitura ativa</strong>Leia o mapa e identifique os 3 pontos centrais sem pressa.</div>
+        <div class="study-step"><strong>2. Prática rápida</strong>Resolva o desafio proposto antes do fim do timer.</div>
+        <div class="study-step"><strong>3. Técnica Feynman</strong>Ao terminar, use o microfone abaixo e explique com suas palavras.</div>
+      </div>
+    </section>
+  `;
+}
+
+function notesAndVoiceHtml(notesKey, textareaId) {
+  const feedback = feedbackByTopic[notesKey];
+  return `
+    <section class="notes-section">
+      <div class="notes-header">
+        <div>
+          <div class="eyebrow">RECALL ATIVO · FALE OU ESCREVA</div>
+          <h2>Explique o que você aprendeu</h2>
+        </div>
+        <div class="voice-actions">
+          <button class="mic-button${isRecording && recordingNotesKey === notesKey ? ' is-recording' : ''}" data-action="toggle-voice" data-notes-key="${escapeHtml(notesKey)}">
+            ${icon('mic')} ${isRecording && recordingNotesKey === notesKey ? 'Parar gravação' : 'Falar explicação'}
+          </button>
+          <button class="timer-btn-secondary" data-action="evaluate-feynman" data-notes-key="${escapeHtml(notesKey)}" ${isEvaluating ? 'disabled' : ''}>
+            ${isEvaluating ? 'Avaliando…' : 'Avaliar com IA'}
+          </button>
+        </div>
+      </div>
+      <textarea id="${textareaId}" class="notes-input" placeholder="Clique em 'Falar explicação' para transcrever sua voz ao vivo, ou escreva aqui o que ficou com você…" aria-label="Explicação sobre o que aprendeu">${escapeHtml(state.notes[notesKey] || '')}</textarea>
+      <div id="interim-transcript" class="interim-transcript">${interimSpeechText ? `Ouvindo: "${escapeHtml(interimSpeechText)}"` : ''}</div>
+      <div class="notes-footer"><span>Suas notas e transcrições ficam salvas automaticamente.</span><span id="notes-status">Salvo automaticamente</span></div>
+      ${
+        feedback
+          ? `<div class="ai-feedback-box">
+              <div><strong>O que você mandou bem:</strong> ${escapeHtml(feedback.strengths)}</div>
+              <div><strong>Para reforçar:</strong> ${escapeHtml(feedback.gap)}</div>
+              <div><strong>Pergunta para fixar:</strong> ${escapeHtml(feedback.follow_up)}</div>
+            </div>`
+          : ''
+      }
+    </section>
+  `;
+}
+
 function suggestCardHtml(context) {
   const areaOptions = ['Aleatória', ...knowledgeAreas]
     .map((area) => `<option value="${escapeHtml(area)}"${area === selectedSuggestArea ? ' selected' : ''}>${escapeHtml(area === 'Aleatória' ? 'Qualquer área (Aleatório)' : area)}</option>`)
@@ -485,6 +770,7 @@ function todayView() {
         <div class="daily-stat"><span>Temas concluídos</span><strong>${state.completed.length}</strong></div>
       </aside>
     </section>
+    ${pomodoroHtml()}
     ${suggestCardHtml('today')}
     <section class="lesson-section" id="leitura">
       <div class="section-heading"><h2>O mapa de hoje</h2><span class="eyebrow">${escapeHtml(topic.duration.toUpperCase())} DE LEITURA</span></div>
@@ -497,7 +783,7 @@ function todayView() {
         <article class="extra-block"><div class="extra-label">UM PASSO ALÉM</div><h3>Seu desafio</h3><p>${escapeHtml(topic.challenge)}</p></article>
       </div>
     </section>
-    <section class="notes-section"><div class="eyebrow">ANOTAÇÕES PESSOAIS</div><h2>O que ficou com você?</h2><textarea id="topic-notes" class="notes-input" placeholder="Registre uma ideia, uma pergunta ou algo para revisitar depois…" aria-label="Anotações sobre o tema de hoje">${escapeHtml(state.notes[today] || '')}</textarea><div class="notes-footer"><span>Suas notas ficam salvas automaticamente.</span><span id="notes-status">Salvo automaticamente</span></div></section>`;
+    ${notesAndVoiceHtml(today, 'topic-notes')}`;
 }
 
 function libraryView() {
@@ -515,8 +801,9 @@ function libraryTopicView() {
   const notesKey = `${topicKey}-notes`;
   const done = state.completed.includes(topicKey);
   return `<section class="page-heading"><div><button class="text-link" data-view="library">← Voltar à biblioteca</button><div class="eyebrow" style="margin-top:15px">${escapeHtml(topic.category)}</div><h1>${escapeHtml(topic.title)}</h1><p>Leitura de ${escapeHtml(topic.duration)}. Explore as ideias e guarde o que fizer sentido para você.</p></div>${done ? '<span class="hero-completed">Estudo concluído</span>' : `<button class="button-primary" data-action="complete-library">Marcar como concluído ${icon('check')}</button>`}</section>
+    ${pomodoroHtml()}
     <section class="lesson-section"><div class="section-heading"><h2>Explore a ideia</h2><span class="eyebrow">${topic.points.length} PONTOS-CHAVE</span></div><div class="lesson-columns"><div class="lesson-summary">${topic.summary.map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join('')}</div><div><h3 class="keypoints-title">Guarde estas ideias</h3><ul class="keypoint-list">${topic.points.map((point) => `<li>${escapeHtml(point)}</li>`).join('')}</ul></div></div><div class="study-extras"><article class="extra-block word-block"><div class="extra-label">PALAVRA EM FOCO</div><h3>${escapeHtml(topic.word)}</h3><p>${escapeHtml(topic.meaning)}</p></article><article class="extra-block"><div class="extra-label">PARA PRATICAR</div><h3>Seu desafio</h3><p>${escapeHtml(topic.challenge)}</p></article></div></section>
-    <section class="notes-section"><div class="eyebrow">ANOTAÇÕES PESSOAIS</div><h2>O que ficou com você?</h2><textarea id="library-topic-notes" class="notes-input" placeholder="Registre uma ideia, uma pergunta ou algo para revisitar depois…" aria-label="Anotações sobre este tema">${escapeHtml(state.notes[notesKey] || '')}</textarea><div class="notes-footer"><span>Suas notas ficam salvas automaticamente.</span><span id="notes-status">Salvo automaticamente</span></div></section>`;
+    ${notesAndVoiceHtml(notesKey, 'library-topic-notes')}`;
 }
 
 function libraryItems(query) {
@@ -600,6 +887,33 @@ document.addEventListener('click', (event) => {
     document.querySelectorAll('[data-category]').forEach((button) => button.classList.toggle('is-selected', button === categoryButton));
     const search = document.querySelector('#library-search');
     document.querySelector('#library-results').innerHTML = libraryItems(search ? search.value : '');
+    return;
+  }
+  const presetBtn = event.target.closest('[data-pomodoro-preset]');
+  if (presetBtn) {
+    setPomodoroPreset(Number(presetBtn.dataset.pomodoroPreset));
+    return;
+  }
+  if (event.target.closest('[data-action="timer-toggle"]')) {
+    togglePomodoro();
+    return;
+  }
+  if (event.target.closest('[data-action="timer-reset"]')) {
+    resetPomodoro();
+    return;
+  }
+  const voiceBtn = event.target.closest('[data-action="toggle-voice"]');
+  if (voiceBtn) {
+    toggleVoiceRecording(voiceBtn.dataset.notesKey);
+    return;
+  }
+  const evalBtn = event.target.closest('[data-action="evaluate-feynman"]');
+  if (evalBtn) {
+    const notesKey = evalBtn.dataset.notesKey;
+    const topic = activeView === 'topic'
+      ? (topics.find((item) => item.id === selectedTopicId) || topics[0])
+      : dailyTopic;
+    evaluateExplanation(topic, notesKey);
     return;
   }
   if (event.target.closest('[data-action="complete"]')) {
