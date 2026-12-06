@@ -127,6 +127,7 @@ const defaultAreas = [
 const weekdays = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
 const storeKey = 'ritmo-study-state-v1';
 const generatedTopicsKey = 'ritmo-generated-topics-v1';
+const booksKey = 'ritmo-books-v1';
 
 const dateKey = (date = new Date()) => {
   const year = date.getFullYear();
@@ -144,6 +145,8 @@ let state = loadState();
 let activeView = 'today';
 let activeCategory = 'Todas';
 let selectedTopicId = topics[0].id;
+let books = loadBooks();
+let selectedBookId = books[0]?.id || null;
 let selectedSuggestArea = 'Aleatória';
 let customSuggestInput = '';
 let isGenerating = false;
@@ -212,6 +215,32 @@ function mergeTopics(customList, baseList) {
     if (!byTitle.has(key)) byTitle.set(key, item);
   }
   return Array.from(byTitle.values());
+}
+
+function loadBooks() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(booksKey) || '[]');
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
+
+let booksSyncTimer;
+function saveBooks() {
+  try {
+    localStorage.setItem(booksKey, JSON.stringify(books));
+  } catch {
+    showToast('Não foi possível salvar suas leituras neste navegador.');
+  }
+  clearTimeout(booksSyncTimer);
+  booksSyncTimer = setTimeout(() => {
+    fetch('/api/books', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ books })
+    }).catch(() => {});
+  }, 400);
 }
 
 function saveState() {
@@ -393,13 +422,25 @@ function toggleVoiceRecording(notesKey) {
     }
 
     if (finalChunk.trim()) {
-      const currentText = state.notes[recordingNotesKey] || '';
-      const separator = currentText && !currentText.endsWith(' ') && !currentText.endsWith('\n') ? ' ' : '';
-      state.notes[recordingNotesKey] = (currentText + separator + finalChunk.trim()).trimStart();
-      saveState();
-
-      const textarea = document.querySelector('#topic-notes, #library-topic-notes');
-      if (textarea) textarea.value = state.notes[recordingNotesKey];
+      if (recordingNotesKey?.startsWith('book-')) {
+        const bookId = recordingNotesKey.slice(5);
+        const book = books.find((b) => b.id === bookId);
+        if (book) {
+          const currentText = book.summary || '';
+          const separator = currentText && !currentText.endsWith(' ') && !currentText.endsWith('\n') ? ' ' : '';
+          book.summary = (currentText + separator + finalChunk.trim()).trimStart();
+          saveBooks();
+          const textarea = document.querySelector('#book-summary-input');
+          if (textarea) textarea.value = book.summary;
+        }
+      } else {
+        const currentText = state.notes[recordingNotesKey] || '';
+        const separator = currentText && !currentText.endsWith(' ') && !currentText.endsWith('\n') ? ' ' : '';
+        state.notes[recordingNotesKey] = (currentText + separator + finalChunk.trim()).trimStart();
+        saveState();
+        const textarea = document.querySelector('#topic-notes, #library-topic-notes');
+        if (textarea) textarea.value = state.notes[recordingNotesKey];
+      }
     }
 
     interimSpeechText = interimChunk;
@@ -526,11 +567,12 @@ function updateAiBadge() {
 
 async function loadInitialData() {
   try {
-    const [statusRes, areasRes, topicsRes, progressRes] = await Promise.all([
+    const [statusRes, areasRes, topicsRes, progressRes, booksRes] = await Promise.all([
       fetch('/api/status').catch(() => null),
       fetch('/api/areas').catch(() => null),
       fetch('/api/topics').catch(() => null),
-      fetch('/api/progress').catch(() => null)
+      fetch('/api/progress').catch(() => null),
+      fetch('/api/books').catch(() => null)
     ]);
 
     if (statusRes?.ok) {
@@ -563,6 +605,15 @@ async function loadInitialData() {
         state.notes = { ...remoteProgress.notes, ...state.notes };
       }
       localStorage.setItem(storeKey, JSON.stringify(state));
+    }
+
+    if (booksRes?.ok) {
+      const remoteBooks = await booksRes.json();
+      if (Array.isArray(remoteBooks.books) && remoteBooks.books.length && !books.length) {
+        books = remoteBooks.books;
+        selectedBookId = books[0]?.id || null;
+        localStorage.setItem(booksKey, JSON.stringify(books));
+      }
     }
 
     if (aiStatus.dailyTopicReady) {
@@ -821,6 +872,96 @@ function libraryItems(query) {
   }).join('');
 }
 
+function booksView() {
+  const activeBook = books.find((b) => b.id === selectedBookId) || books[0] || null;
+  if (activeBook && !selectedBookId) selectedBookId = activeBook.id;
+
+  const listHtml = books.length
+    ? books.map((book) => {
+        const total = Math.max(1, Number(book.totalPages) || 1);
+        const current = Math.min(total, Math.max(0, Number(book.currentPage) || 0));
+        const pct = book.totalPages ? Math.round((current / total) * 100) : 0;
+        const isSelected = activeBook && book.id === activeBook.id;
+        return `
+          <button class="book-card${isSelected ? ' is-selected' : ''}" data-select-book="${escapeHtml(book.id)}">
+            <div class="book-card-top">
+              <span class="book-status${book.finished ? ' is-finished' : ''}">${book.finished ? 'Concluído' : 'Lendo agora'}</span>
+              ${book.totalPages ? `<span class="book-author">${pct}%</span>` : ''}
+            </div>
+            <h3>${escapeHtml(book.title)}</h3>
+            <div class="book-author">${escapeHtml(book.author || 'Autor não informado')}</div>
+            ${book.totalPages ? `<div class="book-progress-track"><div class="book-progress-fill" style="width:${pct}%"></div></div>
+            <div class="book-pages-meta"><span>Pág. ${current} de ${total}</span><span>${book.summary?.trim() ? 'Com resumo' : 'Sem resumo'}</span></div>` : ''}
+          </button>
+        `;
+      }).join('')
+    : '<div class="empty-state">Nenhum livro cadastrado ainda. Adicione acima o livro que você está lendo agora!</div>';
+
+  const workspaceHtml = activeBook
+    ? (() => {
+        const bookVoiceKey = `book-${activeBook.id}`;
+        const recordingThis = isRecording && recordingNotesKey === bookVoiceKey;
+        return `
+          <div class="book-workspace">
+            <div class="book-workspace-head">
+              <div>
+                <div class="eyebrow">${activeBook.finished ? 'LEITURA CONCLUÍDA' : 'LENDO NO MOMENTO'}</div>
+                <h2>${escapeHtml(activeBook.title)}</h2>
+                <div class="book-author">${escapeHtml(activeBook.author || 'Autor não informado')}</div>
+              </div>
+              <div class="voice-actions">
+                <button class="timer-btn-secondary" data-action="toggle-book-finished" data-book-id="${escapeHtml(activeBook.id)}">
+                  ${activeBook.finished ? 'Reabrir leitura' : 'Marcar como concluído'}
+                </button>
+                <button class="timer-btn-secondary" data-action="delete-book" data-book-id="${escapeHtml(activeBook.id)}">Excluir</button>
+              </div>
+            </div>
+            <div class="book-page-editor">
+              <label for="book-current-page">Página atual:</label>
+              <input id="book-current-page" class="book-page-input" type="number" min="0" value="${Number(activeBook.currentPage) || 0}" data-book-id="${escapeHtml(activeBook.id)}" />
+              <span>de ${Number(activeBook.totalPages) || '—'} páginas</span>
+            </div>
+            <div class="notes-section" style="margin-top:20px">
+              <div class="notes-header">
+                <div>
+                  <div class="eyebrow">RESUMO DO LIVRO · FALE OU DIGITE</div>
+                  <h2 style="font-size:20px">O que você entendeu desta leitura</h2>
+                </div>
+                <button class="mic-button${recordingThis ? ' is-recording' : ''}" data-action="toggle-voice" data-notes-key="${escapeHtml(bookVoiceKey)}">
+                  ${icon('mic')} ${recordingThis ? 'Parar gravação' : 'Falar resumo'}
+                </button>
+              </div>
+              <textarea id="book-summary-input" class="notes-input" style="min-height:160px" data-book-id="${escapeHtml(activeBook.id)}" placeholder="Clique em 'Falar resumo' para ditar com sua voz ou digite aqui os principais aprendizados do capítulo...">${escapeHtml(activeBook.summary || '')}</textarea>
+              <div id="interim-transcript" class="interim-transcript">${interimSpeechText && recordingThis ? `Ouvindo: "${escapeHtml(interimSpeechText)}"` : ''}</div>
+              <div class="notes-footer"><span>Resumo salvo automaticamente neste livro.</span><span id="book-notes-status">Salvo automaticamente</span></div>
+            </div>
+          </div>
+        `;
+      })()
+    : '<div class="book-workspace"><div class="empty-state">Adicione ou selecione um livro ao lado para registrar seu progresso e fazer resumos falando ou digitando.</div></div>';
+
+  return `
+    <section class="page-heading">
+      <div>
+        <div class="eyebrow">ATIVIDADE À PARTE · LEITURA PESSOAL</div>
+        <h1>Minhas leituras</h1>
+        <p>Cadastre o livro que está lendo no momento, acompanhe as páginas e grave ou escreva seus resumos.</p>
+      </div>
+    </section>
+    <form id="add-book-form" class="book-form">
+      <input id="book-title-input" class="suggest-input" type="text" placeholder="Título do livro *" required aria-label="Título do livro" />
+      <input id="book-author-input" class="suggest-input" type="text" placeholder="Autor (opcional)" aria-label="Autor do livro" />
+      <input id="book-page-input" class="suggest-input" type="number" min="0" placeholder="Pág. atual" aria-label="Página atual" />
+      <input id="book-total-input" class="suggest-input" type="number" min="1" placeholder="Total págs." aria-label="Total de páginas" />
+      <button type="submit" class="button-accent">Adicionar livro</button>
+    </form>
+    <section class="books-layout">
+      <div class="books-list">${listHtml}</div>
+      ${workspaceHtml}
+    </section>
+  `;
+}
+
 function progressView() {
   const completedDates = new Set(state.completed.filter((key) => /^\d{4}-\d{2}-\d{2}$/.test(key)));
   const completedTopics = state.completed
@@ -856,7 +997,7 @@ function showToast(message) {
 
 function render() {
   const container = document.querySelector('#app-main');
-  const sectionName = { today: 'HOJE', library: 'BIBLIOTECA', progress: 'PROGRESSO', topic: 'LEITURA' }[activeView];
+  const sectionName = { today: 'HOJE', library: 'BIBLIOTECA', books: 'MINHAS LEITURAS', progress: 'PROGRESSO', topic: 'LEITURA' }[activeView];
   document.querySelector('#current-section').textContent = sectionName;
   document.querySelectorAll('[data-view]').forEach((link) => {
     const selected = link.dataset.view === (activeView === 'topic' ? 'library' : activeView);
@@ -865,7 +1006,7 @@ function render() {
     else link.removeAttribute('aria-current');
   });
   document.querySelector('#sidebar-streak').textContent = `${currentStreak()} ${currentStreak() === 1 ? 'dia' : 'dias'}`;
-  container.innerHTML = activeView === 'today' ? todayView() : activeView === 'library' ? libraryView() : activeView === 'topic' ? libraryTopicView() : progressView();
+  container.innerHTML = activeView === 'today' ? todayView() : activeView === 'library' ? libraryView() : activeView === 'books' ? booksView() : activeView === 'topic' ? libraryTopicView() : progressView();
 }
 
 document.querySelector('#today-date').textContent = formatLongDate();
@@ -943,6 +1084,33 @@ document.addEventListener('click', (event) => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
+  const selectBookBtn = event.target.closest('[data-select-book]');
+  if (selectBookBtn) {
+    selectedBookId = selectBookBtn.dataset.selectBook;
+    render();
+    return;
+  }
+  const toggleBookBtn = event.target.closest('[data-action="toggle-book-finished"]');
+  if (toggleBookBtn) {
+    const book = books.find((b) => b.id === toggleBookBtn.dataset.bookId);
+    if (book) {
+      book.finished = !book.finished;
+      if (book.finished && book.totalPages) book.currentPage = book.totalPages;
+      saveBooks();
+      render();
+      showToast(book.finished ? 'Parabéns por concluir a leitura!' : 'Leitura reaberta.');
+    }
+    return;
+  }
+  const deleteBookBtn = event.target.closest('[data-action="delete-book"]');
+  if (deleteBookBtn) {
+    books = books.filter((b) => b.id !== deleteBookBtn.dataset.bookId);
+    selectedBookId = books[0]?.id || null;
+    saveBooks();
+    render();
+    showToast('Livro removido.');
+    return;
+  }
   if (event.target.closest('[data-action="complete-library"]')) {
     const topicKey = selectedTopicId;
     if (!state.completed.includes(topicKey)) state.completed.push(topicKey);
@@ -974,7 +1142,53 @@ document.addEventListener('input', (event) => {
       if (currentStatus) currentStatus.textContent = 'Salvo automaticamente';
     }, 350);
   }
+  if (event.target.id === 'book-summary-input') {
+    const book = books.find((b) => b.id === event.target.dataset.bookId);
+    if (book) {
+      book.summary = event.target.value;
+      saveBooks();
+      const status = document.querySelector('#book-notes-status');
+      if (status) status.textContent = 'Salvando…';
+      clearTimeout(event.target.saveTimer);
+      event.target.saveTimer = setTimeout(() => {
+        const s = document.querySelector('#book-notes-status');
+        if (s) s.textContent = 'Salvo automaticamente';
+      }, 350);
+    }
+  }
+  if (event.target.id === 'book-current-page') {
+    const book = books.find((b) => b.id === event.target.dataset.bookId);
+    if (book) {
+      book.currentPage = Math.max(0, Number(event.target.value) || 0);
+      saveBooks();
+    }
+  }
   if (event.target.id === 'library-search') {
     document.querySelector('#library-results').innerHTML = libraryItems(event.target.value);
+  }
+});
+
+document.addEventListener('submit', (event) => {
+  if (event.target.id === 'add-book-form') {
+    event.preventDefault();
+    const title = document.querySelector('#book-title-input')?.value.trim();
+    if (!title) return;
+    const author = document.querySelector('#book-author-input')?.value.trim() || '';
+    const currentPage = Number(document.querySelector('#book-page-input')?.value) || 0;
+    const totalPages = Number(document.querySelector('#book-total-input')?.value) || 0;
+    const newBook = {
+      id: `b-${Date.now()}`,
+      title,
+      author,
+      currentPage,
+      totalPages,
+      finished: false,
+      summary: ''
+    };
+    books.unshift(newBook);
+    selectedBookId = newBook.id;
+    saveBooks();
+    render();
+    showToast(`Livro adicionado: ${title}`);
   }
 });
