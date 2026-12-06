@@ -31,6 +31,7 @@ const supabase =
 const DATA_DIR = path.join(process.cwd(), 'data');
 const TOPICS_FILE = path.join(DATA_DIR, 'topics.json');
 const PROGRESS_FILE = path.join(DATA_DIR, 'progress.json');
+const BOOKS_FILE = path.join(DATA_DIR, 'books.json');
 
 export const KNOWLEDGE_AREAS = [
   'Engenharia de Software & Tecnologia',
@@ -585,6 +586,17 @@ app.post('/api/topics/feedback', async (request, response) => {
     console.error('Falha ao avaliar explicação:', error.message);
     return response.status(502).json({ error: error.message || 'Não foi possível avaliar sua explicação agora.' });
   }
+});
+app.get('/api/books', async (_request, response) => {
+  const books = await readJsonFile(BOOKS_FILE, []);
+  return response.json({ books: Array.isArray(books) ? books : [] });
+});
+
+app.post('/api/books', async (request, response) => {
+  const { books } = request.body || {};
+  const list = Array.isArray(books) ? books : [];
+  await writeJsonFile(BOOKS_FILE, list);
+  return response.json({ ok: true });
 });
 app.listen(port, '127.0.0.1', () => {
   const provider = resolveAiProvider();
