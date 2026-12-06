@@ -312,3 +312,33 @@ button { color: inherit; }
   .study-steps { grid-template-columns: 1fr; gap: 8px; }
   .timer-clock { font-size: 28px; }
 }
+
+/* Espaço de Leituras (livros em andamento e resumo por voz/texto) */
+.book-form { display: grid; grid-template-columns: 1.4fr 1fr .65fr .65fr auto; gap: 10px; align-items: center; margin-bottom: 22px; padding: 16px 18px; border: 1px solid #dfe5dc; border-radius: 7px; background: var(--white); }
+.books-layout { display: grid; grid-template-columns: minmax(250px, .85fr) minmax(0, 1.35fr); gap: 20px; align-items: start; }
+.books-list { display: grid; gap: 10px; }
+.book-card { display: grid; gap: 8px; padding: 15px 16px; border: 1px solid #e3e8df; border-radius: 6px; background: var(--white); text-align: left; cursor: pointer; transition: border-color .18s, transform .18s; }
+.book-card:hover { border-color: #9cb491; transform: translateY(-1px); }
+.book-card.is-selected { border-color: var(--green); box-shadow: 0 0 0 2px #214f401a; }
+.book-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.book-status { padding: 3px 8px; border-radius: 999px; background: #e7eee6; color: var(--green); font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; }
+.book-status.is-finished { background: #dfeaf0; color: #3c5d6e; }
+.book-card h3 { margin: 0; font-family: var(--serif); font-size: 17px; font-weight: 400; color: var(--ink); }
+.book-author { color: #78817a; font-size: 11px; }
+.book-progress-track { height: 6px; border-radius: 999px; background: #edf0eb; overflow: hidden; }
+.book-progress-fill { height: 100%; border-radius: 999px; background: var(--green); transition: width .25s ease; }
+.book-pages-meta { display: flex; justify-content: space-between; color: #78827a; font-size: 10px; }
+
+.book-workspace { padding: 22px; border: 1px solid #e3e8df; border-radius: 7px; background: var(--white); }
+.book-workspace-head { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.book-workspace-head h2 { margin: 4px 0 3px; font-family: var(--serif); font-size: 25px; font-weight: 400; }
+.book-page-editor { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 12px; color: #5f6b63; }
+.book-page-input { width: 78px; height: 34px; padding: 0 10px; border: 1px solid #dfe5dc; border-radius: 4px; background: #fbfcf8; color: var(--ink); font-size: 12px; }
+
+@media (max-width: 960px) {
+  .book-form { grid-template-columns: 1fr 1fr; }
+  .books-layout { grid-template-columns: 1fr; }
+}
+@media (max-width: 720px) {
+  .book-form { grid-template-columns: 1fr; }
+}
